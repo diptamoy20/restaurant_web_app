@@ -1,0 +1,275 @@
+// Prisma Schema for Vingo - Migrated from MongoDB to PostgreSQL
+// Run: npx prisma migrate dev --name init
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────
+// ENUMS (replaces Mongoose enum strings)
+// ─────────────────────────────────────────────
+
+enum UserRole {
+  user
+  owner
+  deliveryBoy
+}
+
+enum ItemCategory {
+  Snacks
+  Main_Course
+  Desserts
+  Pizza
+  Burgers
+  Sandwiches
+  South_Indian
+  North_Indian
+  Chinese
+  Fast_Food
+  Others
+}
+
+enum FoodType {
+  veg
+  non_veg
+}
+
+enum PaymentMethod {
+  cod
+  online
+}
+
+enum ShopOrderStatus {
+  pending
+  preparing
+  out_of_delivery
+  delivered
+}
+
+enum AssignmentStatus {
+  brodcasted
+  assigned
+  completed
+}
+
+// ─────────────────────────────────────────────
+// USERS  (was: userSchema)
+// Embedded: location coordinates → flat columns
+// ─────────────────────────────────────────────
+
+model User {
+  id            String    @id @default(cuid())
+  fullName      String
+  email         String    @unique
+  password      String?
+  mobile        String
+  role          UserRole
+  resetOtp      String?
+  isOtpVerified Boolean   @default(false)
+  otpExpires    DateTime?
+  socketId      String?
+  isOnline      Boolean   @default(false)
+
+  // Geo — MongoDB 2dsphere [lon, lat] → two plain FLOAT columns
+  // PostGIS is optional; for radius queries we use Haversine via raw SQL
+  locationLon   Float     @default(0)
+  locationLat   Float     @default(0)
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  shop                Shop?
+  orders              Order[]
+  assignedDeliveries  DeliveryAssignment[] @relation("AssignedDeliveries")
+  broadcastedTo       BroadcastedDelivery[]
+
+  @@index([email])
+  @@index([role])
+  @@map("users")
+}
+
+// ─────────────────────────────────────────────
+// SHOPS  (was: shopSchema)
+// items[] array ref → Items have shopId FK
+// ─────────────────────────────────────────────
+
+model Shop {
+  id        String   @id @default(cuid())
+  name      String
+  image     String
+  city      String
+  state     String
+  address   String
+  ownerId   String   @unique
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  owner       User         @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  items       Item[]
+  shopOrders  ShopOrder[]
+  assignments DeliveryAssignment[]
+
+  @@index([city])
+  @@map("shops")
+}
+
+// ─────────────────────────────────────────────
+// ITEMS  (was: itemSchema)
+// rating embedded object → flat columns
+// ─────────────────────────────────────────────
+
+model Item {
+  id           String       @id @default(cuid())
+  name         String
+  image        String
+  shopId       String
+  category     ItemCategory
+  price        Float
+  foodType     FoodType
+  ratingAvg    Float        @default(0)
+  ratingCount  Int          @default(0)
+
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  // Relations
+  shop            Shop            @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  shopOrderItems  ShopOrderItem[]
+
+  @@index([shopId])
+  @@index([category])
+  @@map("items")
+}
+
+// ─────────────────────────────────────────────
+// ORDERS  (was: orderSchema top-level)
+// deliveryAddress embedded → flat columns
+// shopOrders embedded array → ShopOrder table
+// ─────────────────────────────────────────────
+
+model Order {
+  id                String        @id @default(cuid())
+  userId            String
+  paymentMethod     PaymentMethod
+  deliveryText      String
+  deliveryLatitude  Float
+  deliveryLongitude Float
+  totalAmount       Float
+  payment           Boolean       @default(false)
+  razorpayOrderId   String?
+  razorpayPaymentId String?
+
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  // Relations
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shopOrders ShopOrder[]
+
+  @@index([userId])
+  @@map("orders")
+}
+
+// ─────────────────────────────────────────────
+// SHOP_ORDERS  (was: shopOrderSchema embedded in Order)
+// Each ShopOrder = one shop's slice of a multi-shop order
+// ─────────────────────────────────────────────
+
+model ShopOrder {
+  id                   String          @id @default(cuid())
+  orderId              String
+  shopId               String
+  ownerId              String
+  subtotal             Float
+  status               ShopOrderStatus @default(pending)
+  deliveryOtp          String?
+  otpExpires           DateTime?
+  deliveredAt          DateTime?
+  assignedDeliveryBoyId String?
+
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+
+  // Relations
+  order              Order               @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  shop               Shop                @relation(fields: [shopId], references: [id])
+  shopOrderItems     ShopOrderItem[]
+  deliveryAssignment DeliveryAssignment?
+
+  @@index([orderId])
+  @@index([shopId])
+  @@index([ownerId])
+  @@map("shop_orders")
+}
+
+// ─────────────────────────────────────────────
+// SHOP_ORDER_ITEMS  (was: shopOrderItemSchema embedded array)
+// ─────────────────────────────────────────────
+
+model ShopOrderItem {
+  id          String  @id @default(cuid())
+  shopOrderId String
+  itemId      String
+  name        String
+  price       Float
+  quantity    Int
+
+  // Relations
+  shopOrder ShopOrder @relation(fields: [shopOrderId], references: [id], onDelete: Cascade)
+  item      Item      @relation(fields: [itemId], references: [id])
+
+  @@index([shopOrderId])
+  @@map("shop_order_items")
+}
+
+// ─────────────────────────────────────────────
+// DELIVERY_ASSIGNMENTS  (was: deliveryAssignmentSchema)
+// brodcastedTo array ref → join table BroadcastedDelivery
+// ─────────────────────────────────────────────
+
+model DeliveryAssignment {
+  id          String           @id @default(cuid())
+  orderId     String
+  shopId      String
+  shopOrderId String           @unique
+  assignedToId String?
+  status      AssignmentStatus @default(brodcasted)
+  acceptedAt  DateTime?
+
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  // Relations
+  shop        Shop                  @relation(fields: [shopId], references: [id])
+  shopOrder   ShopOrder             @relation(fields: [shopOrderId], references: [id])
+  assignedTo  User?                 @relation("AssignedDeliveries", fields: [assignedToId], references: [id])
+  broadcastedTo BroadcastedDelivery[]
+
+  @@index([shopOrderId])
+  @@map("delivery_assignments")
+}
+
+// ─────────────────────────────────────────────
+// BROADCASTED_DELIVERY  (was: brodcastedTo array in DeliveryAssignment)
+// MongoDB array of ObjectId refs → explicit M:N join table
+// ─────────────────────────────────────────────
+
+model BroadcastedDelivery {
+  id                   String @id @default(cuid())
+  deliveryAssignmentId String
+  userId               String
+
+  assignment DeliveryAssignment @relation(fields: [deliveryAssignmentId], references: [id], onDelete: Cascade)
+  user       User               @relation(fields: [userId], references: [id])
+
+  @@unique([deliveryAssignmentId, userId])
+  @@map("broadcasted_deliveries")
+}
